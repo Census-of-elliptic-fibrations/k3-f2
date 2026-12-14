@@ -101,7 +101,7 @@
   60
  ],
  "sizesMB": {
-  "surfaces": 20.3,
+  "surfaces": 22,
   "fibres": 14.6,
   "zeta": 8.1,
   "cyclotomic": 1.1
@@ -109,5 +109,24 @@
  "source": "census.csv",
  "release": "complete-f2-2026-11-15",
  "censusCommit": "9f3e172",
- "built": "2026-11-17"
+ "built": "2026-11-17",
+ "ns": {
+  "release": "fd661c149c15c845cc1368e219f3dcb1dc51ff28",
+  "engines": [
+   "0f71fe39d74e6cdfdedffced11c9f17141567d3a",
+   "83392779263ddb4bab3314292b85d0dbdcd6e109"
+  ],
+  "exact": 1363221,
+  "open_basis": 34366,
+  "component_not_identified": 11,
+  "sha_open": 90,
+  "certified": {
+   "complete_search_covering_and_saturation": 662157,
+   "external-f2-magma-audit-v1": 126363,
+   "rank_one_height_and_index": 79631,
+   "rank_zero": 495070
+  },
+  "sizeMB": 26,
+  "built": "2026-12-14"
+ }
 }

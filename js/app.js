@@ -150,13 +150,43 @@ function loadShard(i) {
   }
   return shardCache.get(i);
 }
-async function findSurface(key) {
-  // One surface by key.  Input: an integer.  Output: its row object, or null if it has no row.
+async function shardOf(key) {
+  // The number of the row file that would hold a key.  Input: an integer.  Output: an integer, or -1.
   const first = await firstKeys();
   let lo = 0, hi = first.length - 1;
-  if (key < first[0]) return null;
+  if (key < first[0]) return -1;
   while (lo < hi) { const mid = Math.ceil((lo + hi) / 2); if (first[mid] <= key) lo = mid; else hi = mid - 1; }
-  return (await loadShard(lo)).find(r => r.key === key) || null;
+  return lo;
+}
+async function findSurface(key) {
+  // One surface by key.  Input: an integer.  Output: its row object, or null if it has no row.
+  const i = await shardOf(key);
+  return i < 0 ? null : (await loadShard(i)).find(r => r.key === key) || null;
+}
+
+// The Néron–Severi data, in files that match the row files.
+const latticeCache = new Map();
+function loadLattices(i) {
+  // The Néron–Severi records of the surfaces of one row file.
+  //   Input:  the number of the row file
+  //   Output: a promise of an object from key to record; build_ns_data.mjs describes the fields
+  if (!latticeCache.has(i)) {
+    latticeCache.set(i, (async () => {
+      const path = `data/ns/${String(i).padStart(5, '0')}.json.gz`;
+      const r = await fetch(path);
+      if (!r.ok) throw new Error(`could not load ${path} (${r.status})`);
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      // Some servers unpack .gz files themselves, so look at the first two bytes.
+      if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return JSON.parse(new TextDecoder().decode(bytes));
+      return JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
+    })());
+  }
+  return latticeCache.get(i);
+}
+async function findLattice(key) {
+  // The Néron–Severi record of one surface.  Input: an integer.  Output: the record, or null.
+  const i = await shardOf(key);
+  return i < 0 ? null : (await loadLattices(i))[key] || null;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -272,7 +302,8 @@ const RANGES = [
   ['analytic_rank', 'Rank of \\(E(\\mathbf F_2(T))\\)'], ['rank_geom', 'Rank of \\(E(\\overline{\\mathbf F}_2(T))\\)'], ['n_singular', 'Singular fibres'], ['n_reducible', 'Reducible fibres'],
   ['n_places', 'Bad places'], ['L_degree', 'Degree of \\(L\\)'], ['rho_f2', '\\(\\rho(X_{\\mathbf F_2})\\)'],
   ['rho_geom', '\\(\\rho(X_{\\overline{\\mathbf F}_2})\\)'], ['height', 'Height (finite)'],
-  ['br_disc', '\\(\\#\\mathrm{Br}\\cdot|\\mathrm{disc}\\,\\mathrm{NS}|\\)'], ['ns_degree', '\\(d_{\\mathrm{NS}}\\)'],
+  ['br_disc', '\\(\\#\\mathrm{Br}\\cdot|\\mathrm{disc}\\,\\mathrm{NS}|\\)'], ['sha_order', '\\(\\#\\mathrm{Br}(X)\\)'], ['ns_disc', '\\(|\\mathrm{disc}\\,\\mathrm{NS}(X)|\\)'],
+  ['ns_degree', '\\(d_{\\mathrm{NS}}\\)'],
   ['pts_f2', '\\(\\#X(\\mathbf F_2)\\)'], ['pts_f4', '\\(\\#X(\\mathbf F_4)\\)'], ['pts_f8', '\\(\\#X(\\mathbf F_8)\\)'],
   ['pts_f16', '\\(\\#X(\\mathbf F_{16})\\)'], ['pts_f32', '\\(\\#X(\\mathbf F_{32})\\)'],
 ];
@@ -288,6 +319,8 @@ const COLUMNS = [
   ['rho_geom', '\\(\\rho(X_{\\overline{\\mathbf F}_2})\\)', r => r.rho_geom, true],
   ['height', 'Height', r => heightText(r.height), true],
   ['br_disc', '\\(\\#\\mathrm{Br}\\cdot|\\mathrm{disc}\\,\\mathrm{NS}|\\)', r => fmt(r.br_disc), true],
+  ['sha_order', '\\(\\#\\mathrm{Br}(X)\\)', r => r.sha_order ?? '?', false],
+  ['ns_disc', '\\(|\\mathrm{disc}\\,\\mathrm{NS}(X)|\\)', r => r.ns_disc === null || r.ns_disc === undefined ? '?' : fmt(r.ns_disc), false],
   ['cyc', 'Cyclotomic part', r => T(cycTex(r.cyc)), false, false],
   ['ns_degree', '\\(d_{\\mathrm{NS}}\\)', r => r.ns_degree, false],
   ['n_singular', 'Singular', r => r.n_singular, false],
@@ -305,6 +338,7 @@ const COLUMNS = [
 const LEFT = new Set(['key', 'equation', 'a1', 'config', 'torsion', 'cyc']);
 const sortable = (id) => COLUMNS.some(c => c[0] === id && c[4] !== false);
 const defaultCols = COLUMNS.filter(c => c[3]).map(c => c[0]);
+const NS_COLUMNS = ['sha_order', 'ns_disc'];      // read from the lattice files when browsing without the search engine
 
 function labelNode(text) {
   // A label that may contain \( ... \) mathematics.  Output: a span.
@@ -334,6 +368,9 @@ function buildWhere(p) {
   if (p.get('ss') === '0') out.push('height IS NOT NULL');
   if (p.get('ord') === '1') out.push('height = 1');
   if (p.get('ord') === '0') out.push('(height IS NULL OR height > 1)');
+  if (p.get('ns') === '1') out.push('ns_known');
+  if (p.get('ns') === '0') out.push('NOT ns_known');
+  if (p.get('ns') === 'sha') out.push('sha_order IS NULL');
   const config = p.get('config') && normaliseConfiguration(p.get('config'));
   if (config) out.push(`config = '${config}'`);
   const zeta = (p.get('zeta') || '').trim();
@@ -385,6 +422,10 @@ function filterForm(p, types, torsions, orders) {
     select('L_sign', 'Sign of \\(L\\)', [['', 'Any'], ['1', '+1'], ['-1', '−1']]),
     select('zeta_sign', 'Sign of \\(P_2\\)', [['', 'Any'], ['1', '+1'], ['-1', '−1']])));
 
+  form.append(h('fieldset', {}, h('legend', {}, 'Néron–Severi lattice'),
+    select('ns', 'Lattice over \\(\\mathbf F_2\\)', [['', 'Any'], ['1', 'Given'], ['0', 'Not given yet'], ['sha', 'Br not settled']]),
+    h('p', { class: 'hint' }, labelNode('\\(\\#\\mathrm{Br}(X)\\) and \\(|\\mathrm{disc}\\,\\mathrm{NS}(X)|\\) can be filtered under Ranges; a surface whose Brauer group order is not settled has neither.'))));
+
   form.append(h('fieldset', {}, h('legend', {}, 'Ranges (from, to)'),
     RANGES.map(([col, label]) => h('div', { class: 'field' }, labelNode(label),
       h('input', { type: 'number', min: 0, name: col + '_min', id: `f-${col}-min`, 'aria-label': 'minimum', value: p.get(col + '_min') || '' }),
@@ -434,7 +475,7 @@ function readForm(form, old) {
   const a1 = f.getAll('a1');
   if (a1.length) p.set('a1', a1.join(','));
   readCyclotomic(f, p);
-  for (const name of ['keys', 'torsion', 'ss', 'ord', 'L_sign', 'zeta_sign', 'count', 'config', 'zeta']) { const v = f.get(name); if (v) p.set(name, v.trim()); }
+  for (const name of ['keys', 'torsion', 'ss', 'ord', 'ns', 'L_sign', 'zeta_sign', 'count', 'config', 'zeta']) { const v = f.get(name); if (v) p.set(name, v.trim()); }
   for (const [col] of RANGES) for (const s of ['_min', '_max']) { const v = f.get(col + s); if (v !== '' && v !== null) p.set(col + s, v); }
   const [ty, de, ff, cc, mi] = ['fib_type', 'fib_deg', 'fib_f', 'fib_c', 'fib_min'].map(n => f.getAll(n));
   ty.forEach((t, i) => { const raw = [t, de[i], ff[i], cc[i], mi[i]].join('|'); if (raw.replace(/\|/g, '')) p.append('fib', raw); });
@@ -479,6 +520,10 @@ async function runSearch(p, host, m) {
         for (let i = 0; i < part.length; i++) {
           const pos = s * ROWS_PER_FILE + i;
           if (pos >= start && pos < end) rows.push(part[i]);
+        }
+        if (shown.some(c => NS_COLUMNS.includes(c[0]))) {
+          const lattices = await loadLattices(s);
+          for (const r of part) { const l = lattices[r.key]; if (l) Object.assign(r, { sha_order: l.s, ns_disc: l.d }); }
         }
       }
     } else {
@@ -569,8 +614,9 @@ async function downloadCsv(btn, where, sortCol, dir, total) {
     await attachFor(conn, where);
     const rows = await sqlRows(conn, `SELECT * EXCLUDE (zid) FROM surfaces ${where ? 'WHERE ' + where : ''} ORDER BY ${sortCol} ${dir}, key`);
     const names = rows.length ? Object.keys(rows[0]) : [];
-    const quote = (v) => { const s = v === null || v === undefined ? (v === null ? 'inf' : '') : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-    const text = [names.join(','), ...rows.map(r => names.map(n => quote(r[n])).join(','))].join('\n') + '\n';
+    // An empty height means supersingular; an empty Brauer order or discriminant means not settled.
+    const quote = (v, n) => { const s = v === null || v === undefined ? (v === null && n === 'height' ? 'inf' : '') : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const text = [names.join(','), ...rows.map(r => names.map(n => quote(r[n], n)).join(','))].join('\n') + '\n';
     const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/csv' })), download: 'census_search.csv' });
     document.body.append(a); a.click(); a.remove();
     btn.textContent = label;
@@ -622,6 +668,82 @@ Slopes(NewtonPolygon(ChangeRing(P2, pAdicRing(2, 500))));    // the 2-adic slope
 ArtinTateFormula(Parent(P2) ! (u^22 * Evaluate(P2, 1/u)), 2, 1);    // rho(X/F_2) and #Br(X)*|disc NS(X)|`;
 }
 
+const CERTIFIED = {
+  rank_zero: 'the rank is zero',
+  rank_one_height_and_index: 'rank one, by the height of the generator and the index',
+  complete_search_covering_and_saturation: 'a complete search up to a covering bound, then saturation',
+  'external-f2-magma-audit-v1': 'an audit in Magma (heights, torsion and division points)',
+};
+function codeTex(code) {
+  // A polynomial over F_2 in T.  Input: a decimal string, bit i the coefficient of T^i.  Output: LaTeX.
+  const n = BigInt(code), terms = [];
+  for (let i = 0; n >> BigInt(i); i++) if ((n >> BigInt(i)) & 1n) terms.push(i === 0 ? '1' : i === 1 ? 'T' : `T^{${i}}`);
+  return terms.join(' + ') || '0';
+}
+function codeMagma(code) {
+  // The same polynomial as Magma code.  Input: a decimal string.  Output: a string.
+  return codeTex(code).replace(/\^\{(\d+)\}/g, '^$1');
+}
+const quotientTex = (num, den) => den === '1' ? codeTex(num) : `\\dfrac{${codeTex(num)}}{${codeTex(den)}}`;
+const quotientMagma = (num, den) => den === '1' ? codeMagma(num) : `(${codeMagma(num)})/(${codeMagma(den)})`;
+const pointTex = ([xn, xd, yn, yd]) => `\\Bigl(${quotientTex(xn, xd)},\\ ${quotientTex(yn, yd)}\\Bigr)`;
+const placeTex = (place) => place === 'inf' ? '\\infty' : codeTex(place);
+function matrixTex(rows) {
+  // A matrix.  Input: a list of rows of numbers or strings "a/b".  Output: LaTeX.
+  const entry = (x) => { const [a, b] = String(x).split('/'); return b ? `${a.startsWith('-') ? '-' : ''}\\tfrac{${a.replace('-', '')}}{${b}}` : a; };
+  return `\\left(\\begin{array}{${'r'.repeat(rows.length)}} ${rows.map(r => r.map(entry).join(' & ')).join(' \\\\ ')} \\end{array}\\right)`;
+}
+
+function latticeSection(r, ns, m) {
+  // The part of a surface's page on NS(X/F_2).
+  //   Input:  r, the surface's row; ns, its Néron–Severi record or null; m, the manifest
+  //   Output: a list of DOM nodes, empty when the site has no Néron–Severi data
+  if (!ns) return [];
+  const out = [h('h2', {}, labelNode('Néron–Severi lattice over \\(\\mathbf F_2\\)'))];
+  if (!ns.g) {
+    out.push(h('p', { id: 'ns-open' }, ns.why === 'component_not_identified'
+      ? 'No lattice is given for this surface: the components that its sections meet could not be identified.'
+      : 'No lattice is given for this surface: its Mordell–Weil basis is not yet certified to be complete.',
+      labelNode(` Its rank is \\(\\rho(X_{\\mathbf F_2}) = ${r.rho_f2}\\)`),
+      ns.d === null ? `, and its discriminant is one of ${ns.dc.map(fmt).join(', ')} in absolute value.` : `, and its discriminant is ${fmt(ns.d)} in absolute value.`));
+    return out;
+  }
+  const n = r.rho_f2, gram = Array.from({ length: n }, () => new Array(n));
+  let p = 0;
+  for (let i = 0; i < n; i++) for (let j = i; j < n; j++) gram[i][j] = gram[j][i] = ns.g[p++];
+  out.push(h('p', {}, labelNode(`The lattice has rank ${n} and discriminant ${n % 2 ? '' : '−'}${fmt(ns.d)}. Its Gram matrix, in the basis described below:`)),
+    h('div', { class: 'formula', id: 'ns-gram' }, T(matrixTex(gram), true)));
+
+  const rows = [[T('O'), 'the zero section'], [T('F'), 'a fibre']];
+  ns.f.forEach(([place, deg, type, orbits], i) => {
+    const names = orbits.length === 1 ? `\\Theta_{${i + 1},1}` : `\\Theta_{${i + 1},1}, \\dots, \\Theta_{${i + 1},${orbits.length}}`;
+    rows.push([T(names), h('span', {}, 'components of the fibre', deg > 1 ? 's' : '', ' of type ', T(typeTex(type)), ' over ', T(place === 'inf' ? 'T = \\infty' : `${codeTex(place)} = 0`),
+      `, in ${orbits.length === 1 ? 'one Frobenius orbit' : 'Frobenius orbits'} of size ${orbits.map(o => o * deg).join(', ')}`)]);
+  });
+  ns.P.forEach((pt, i) => rows.push([T(`P_{${i + 1}}`), h('div', { class: 'formula' }, T(pointTex(pt)))]));
+  out.push(h('div', { class: 'table-wrap' }, h('table', { class: 'data', id: 'ns-basis' },
+    h('thead', {}, h('tr', {}, h('th', { class: 'left' }, 'Divisor'), h('th', { class: 'left' }, 'What it is'))),
+    h('tbody', {}, rows.map(([a, b]) => h('tr', {}, h('td', { class: 'left' }, a), h('td', { class: 'left' }, b)))))),
+    h('p', { class: 'hint' }, labelNode('Each \\(\\Theta_{i,j}\\) is the sum of the components in one Frobenius orbit, among the components that do not meet \\(O\\). The sections \\(P_k\\) are points \\((x, y)\\) of \\(E\\) over \\(\\mathbf F_2(T)\\), and they form a basis of \\(E(\\mathbf F_2(T))\\) modulo torsion.')));
+  if (ns.t) {
+    out.push(h('p', {}, `The non-zero torsion section${ns.t.length === 1 ? ' is' : 's are'}:`),
+      ...ns.t.map(pt => h('div', { class: 'formula' }, T(pointTex(pt)))),
+      h('p', {}, labelNode(`The divisors above span a sublattice of index ${ns.t.length + 1}, and the torsion sections give the rest. The rows of this matrix write the basis used for the Gram matrix in terms of the divisors above:`)),
+      h('div', { class: 'formula', id: 'ns-basis-change' }, T(matrixTex(ns.B), true)));
+  } else {
+    out.push(h('p', { class: 'hint' }, 'The divisors above, in this order, are the basis used for the Gram matrix.'));
+  }
+  out.push(h('p', { class: 'hint', id: 'ns-certified' }, `That the sections generate the Mordell–Weil group was certified by: ${CERTIFIED[ns.c] || ns.c}.`,
+    m.ns ? ` Lattice computed by engine ${m.ns.engines[ns.e].slice(0, 7)} from release ${m.ns.release.slice(0, 7)}.` : ''));
+  const points = [...ns.P.map((pt, i) => [`P${i + 1}`, pt]), ...(ns.t || []).map((pt, i) => [`Q${i + 1}`, pt])];
+  if (points.length) {
+    out.push(h('details', {}, h('summary', {}, 'These sections in Magma'),
+      h('pre', { id: 'ns-magma' }, points.map(([name, pt]) => `${name} := E ! [ ${quotientMagma(pt[0], pt[1])}, ${quotientMagma(pt[2], pt[3])} ];`).join('\n')),
+      h('p', { class: 'hint' }, 'Run this after the code at the end of this page, which defines E.')));
+  }
+  return out;
+}
+
 async function renderSurface(keyText) {
   const key = Number(keyText);
   if (!/^\d+$/.test(keyText) || key >= 2 ** 32) {
@@ -641,6 +763,7 @@ async function renderSurface(keyText) {
         : h('p', { id: 'not-in-census' }, 'This key is not in the census. A census key is the representative of an isomorphism class of elliptic K3 surfaces, so most integers are not keys.'));
     return;
   }
+  const ns = await findLattice(key).catch(() => null);      // null when the site has no Néron–Severi data
   const p2 = p2FromData(r.L, r.records);
   const split = splitP2(p2);
   const splitL = splitP2(r.L);
@@ -675,6 +798,8 @@ async function renderSurface(keyText) {
       fact('\\(\\rho(X_{\\overline{\\mathbf F}_2})\\)', r.rho_geom),
       fact('Height', heightText(r.height)),
       fact('\\(\\#\\mathrm{Br}(X)\\cdot|\\mathrm{disc}\\,\\mathrm{NS}(X)|\\)', fmt(r.br_disc)),
+      ns ? fact('\\(\\#\\mathrm{Br}(X)\\)', ns.s === null ? 'not settled' : fmt(ns.s)) : null,
+      ns ? fact('\\(|\\mathrm{disc}\\,\\mathrm{NS}(X)|\\)', ns.d === null ? ns.dc.map(fmt).join(' or ') : fmt(ns.d)) : null,
       fact('\\(d_{\\mathrm{NS}}\\)', String(cycPart.nsDegree)),
       fact('Sign of \\(L\\)', r.L_sign > 0 ? '+1' : '−1'),
       fact('Sign of \\(P_2\\)', r.zeta_sign > 0 ? '+1' : '−1')),
@@ -690,6 +815,8 @@ async function renderSurface(keyText) {
           h('td', {}, String(1 + cyc.reduce((a, b) => a + b, 0))), h('td', {}, cyc.length ? cyc.join(', ') : '–'));
       })))),
     h('p', { class: 'hint' }, labelNode('\\(f_P\\) is the conductor exponent and \\(c_P\\) the Tamagawa number. The last column lists the sizes of the Frobenius orbits on the components that do not meet the zero section, as computed by ComponentCycles.')),
+
+    ...latticeSection(r, ns, m),
 
     h('h2', {}, 'Zeta function'),
     h('div', { class: 'formula' }, T('Z(X,u) = \\frac{1}{(1-u)\\,P_2(u)\\,(1-4u)}', true)),
@@ -1053,6 +1180,7 @@ async function renderStats() {
       card('\\(\\rho(X_{\\overline{\\mathbf F}_2})\\)', 'Picard number over the closure.', barChart(s.rho_geom, { xTitle: 'geometric Picard number' })),
       card('Height of the formal Brauer group', '1 is ordinary and \\(\\infty\\) is supersingular.', barChart(s.height, { series: 2, labels: ordNames, xTitle: 'height' }), ['\\(a_1 = 0\\) or \\(s^2\\)', '\\(a_1 = st\\) or \\(s^2+st+t^2\\)']),
       card('\\(\\#\\mathrm{Br}(X)\\cdot|\\mathrm{disc}\\,\\mathrm{NS}(X)|\\)', 'Over \\(\\mathbf F_2\\), grouped by powers of 2: the bar \\(2^k\\) covers \\([2^k, 2^{k+1})\\).', barChart(brRows, { xTitle: 'lower end of the range' })),
+      s.sha ? card('\\(\\#\\mathrm{Br}(X)\\)', `Over \\(\\mathbf F_2\\); it equals the order of the Tate–Shafarevich group of \\(E\\) and is always a square. Logarithmic scale.${m.ns && m.ns.sha_open ? ` Not settled for ${fmt(m.ns.sha_open)} surfaces, which are left out.` : ''}`, barChart(s.sha, { xTitle: 'order', log: true })) : null,
       s.ns_degree ? card('\\(d_{\\mathrm{NS}}\\)', 'The degree of the smallest extension of \\(\\mathbf F_2\\) over which \\(\\mathrm{NS}(X_{\\overline{\\mathbf F}_2})\\) is defined. Only the degrees that occur are shown.', barChart(s.ns_degree, { xTitle: 'degree' })) : null),
 
     h('h2', {}, 'Points'),
@@ -1116,6 +1244,12 @@ async function renderMethod() {
       h('li', {}, labelNode('The LMFDB label of the zeta function, as in the LMFDB’s table of motives of K3 type over finite fields.')),
       h('li', {}, labelNode('The height, from the 2-adic Newton polygon of \\(P_2\\), and \\(\\#\\mathrm{Br}(X)\\cdot|\\mathrm{disc}\\,\\mathrm{NS}(X)|\\), from the Artin–Tate formula.')),
       h('li', {}, labelNode('The point counts \\(\\#X(\\mathbf F_{2^r})\\), from the zeta function.'))),
+    ...(m.ns ? [
+      h('h2', {}, labelNode('Néron–Severi lattices over \\(\\mathbf F_2\\)')),
+      para('The lattice \\(\\mathrm{NS}(X_{\\mathbf F_2})\\) is generated by the zero section, a fibre, the Frobenius orbits of the fibre components that do not meet the zero section, and the sections. So it follows from a basis of the Mordell–Weil group \\(E(\\mathbf F_2(T))\\) together with the component that each section meets on each reducible fibre. The order of \\(\\mathrm{Br}(X)\\) then comes from the Artin–Tate formula.'),
+      h('p', { id: 'ns-status' }, `A lattice is given for ${fmt(m.ns.exact)} of the ${fmt(m.models)} surfaces. For ${fmt(m.ns.open_basis)} the Mordell–Weil basis is not yet certified to be complete, and for ${fmt(m.ns.component_not_identified)} the components met by the sections could not be identified; these have a rank and a discriminant but no lattice. For ${fmt(m.ns.sha_open)} of them the order of the Brauer group is not settled, so only candidates for the discriminant are shown.`),
+      para('Every lattice shown rests on the certificate that its sections generate the Mordell–Weil group; each surface’s page says which kind of certificate it has. When the site’s data is built, every Gram matrix is checked to be even, of rank \\(\\rho(X_{\\mathbf F_2})\\) and of determinant \\(\\pm|\\mathrm{disc}\\,\\mathrm{NS}(X)|\\), with \\(\\#\\mathrm{Br}(X)\\cdot|\\mathrm{disc}\\,\\mathrm{NS}(X)|\\) equal to the Artin–Tate value above; every section is checked to lie on its curve, and every reducible fibre to lie over a zero of the discriminant. These checks do not repeat the proof that the sections generate.'),
+      h('p', { id: 'ns-release' }, `Lattice data: release ${m.ns.release.slice(0, 7)}, engines ${m.ns.engines.map(e => e.slice(0, 7)).join(' and ')}, added ${m.ns.built}.`)] : []),
     h('h2', {}, 'Checks'),
     h('ul', {},
       h('li', {}, labelNode('The orbit counts agree with an independent Burnside count over all \\(2^{37}\\) models.')),

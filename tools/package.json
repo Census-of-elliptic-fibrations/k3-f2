@@ -1,0 +1,9 @@
+{
+  "name": "census-website-tools",
+  "private": true,
+  "type": "module",
+  "description": "Adds the Neron-Severi lattices to the census website's data files",
+  "dependencies": {
+    "@duckdb/node-api": "1.5.5-r.5"
+  }
+}

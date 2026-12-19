@@ -3,7 +3,13 @@
   "private": true,
   "type": "module",
   "description": "Adds the Neron-Severi lattices to the census website's data files",
+  "scripts": {
+    "test": "node --test *.test.mjs"
+  },
   "dependencies": {
     "@duckdb/node-api": "1.5.5-r.5"
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0"
   }
 }

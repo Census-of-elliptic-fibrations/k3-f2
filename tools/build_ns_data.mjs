@@ -41,10 +41,6 @@ if (!nsDir) throw new Error('usage: node tools/build_ns_data.mjs <folder of the 
 const site = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const dataDir = path.join(site, 'data');
 const rowsDir = path.join(dataDir, 'rows');
-const outDir = path.join(dataDir, 'ns');
-const tmpDir = path.join(site, '.build');
-for (const d of [outDir, tmpDir]) fs.mkdirSync(d, { recursive: true });
-for (const f of fs.readdirSync(outDir)) fs.rmSync(path.join(outDir, f));
 
 let problems = 0;
 const fail = (key, why) => { if (problems++ < 20) console.log('PROBLEM', key, why); };
@@ -227,79 +223,122 @@ console.log('lattices:', lattices.size, ' sections checked on their curves:', se
 // One file per row file of the site, and the columns for the search
 // ---------------------------------------------------------------------------------------
 
-const firstKeys = JSON.parse(fs.readFileSync(path.join(rowsDir, 'index.json'), 'utf8'));
-const tsv = fs.createWriteStream(path.join(tmpDir, 'ns.tsv'));
-const sha = new Map();
-const counts = { exact: 0, open_basis: 0, component_not_identified: 0, sha_open: 0 };
-let seen = 0, bytes = 0;
-for (let i = 0; i < firstKeys.length; i++) {
-  const name = String(i).padStart(5, '0');
-  const out = {};
-  for (const line of fs.readFileSync(path.join(rowsDir, name + '.csv'), 'utf8').trim().split('\n')) {
-    const c = line.split(',');
-    const key = Number(c[0]), sc = scalars.get(key);
-    if (!sc) { fail(c[0], 'is on the site but has no scalar row'); continue; }
-    seen++;
-    if (sc.rho !== Number(c[8])) fail(c[0], 'rank differs from rho(X/F_2) of the site');
-    const brDisc = Number(c[11]);
-    if (sc.sha !== null ? sc.sha * sc.disc !== brDisc : !sc.candidates.every(x => brDisc % x === 0)) fail(c[0], 'discriminant times Sha order differs from the site');
-    const lattice = lattices.get(key), why = reasons.get(key);
-    if (!lattice === !why) fail(c[0], 'must have either a lattice or a reason for its absence');
-    const head = `"s":${sc.sha},"d":${sc.disc}`;
-    if (lattice) {
-      const fibres = parseFibres(c[3]).filter(f => isReducible(f.type)).map(f => `${f.deg}:${f.type}`).sort().join();
-      if (fibres !== lattice.fibres) fail(c[0], `reducible fibres ${lattice.fibres} against ${fibres} on the site`);
-      out[key] = `{${head},${lattice.text.slice(1)}`;
-      counts.exact++;
-    } else {
-      out[key] = `{${head},"why":"${why}"${sc.disc === null ? `,"dc":${JSON.stringify(sc.candidates)}` : ''}}`;
-      counts[why]++;
+async function stage(tmpDir) {
+  const outDir = path.join(tmpDir, 'ns');
+  fs.mkdirSync(outDir);
+  const firstKeys = JSON.parse(fs.readFileSync(path.join(rowsDir, 'index.json'), 'utf8'));
+  const tsv = path.join(tmpDir, 'ns.tsv');
+  const sha = new Map();
+  const counts = { exact: 0, open_basis: 0, component_not_identified: 0, sha_open: 0 };
+  let seen = 0, bytes = 0;
+  for (let i = 0; i < firstKeys.length; i++) {
+    const name = String(i).padStart(5, '0');
+    const out = {};
+    let searchRows = '';
+    for (const line of fs.readFileSync(path.join(rowsDir, name + '.csv'), 'utf8').trim().split('\n')) {
+      const c = line.split(',');
+      const key = Number(c[0]), sc = scalars.get(key);
+      if (!sc) { fail(c[0], 'is on the site but has no scalar row'); continue; }
+      seen++;
+      if (sc.rho !== Number(c[8])) fail(c[0], 'rank differs from rho(X/F_2) of the site');
+      const brDisc = Number(c[11]);
+      if (sc.sha !== null ? sc.sha * sc.disc !== brDisc : !sc.candidates.every(x => brDisc % x === 0)) fail(c[0], 'discriminant times Sha order differs from the site');
+      const lattice = lattices.get(key), why = reasons.get(key);
+      if (!lattice === !why) fail(c[0], 'must have either a lattice or a reason for its absence');
+      const head = `"s":${sc.sha},"d":${sc.disc}`;
+      if (lattice) {
+        const fibres = parseFibres(c[3]).filter(f => isReducible(f.type)).map(f => `${f.deg}:${f.type}`).sort().join();
+        if (fibres !== lattice.fibres) fail(c[0], `reducible fibres ${lattice.fibres} against ${fibres} on the site`);
+        out[key] = `{${head},${lattice.text.slice(1)}`;
+        counts.exact++;
+      } else {
+        out[key] = `{${head},"why":"${why}"${sc.disc === null ? `,"dc":${JSON.stringify(sc.candidates)}` : ''}}`;
+        counts[why]++;
+      }
+      if (sc.sha === null) counts.sha_open++; else sha.set(sc.sha, (sha.get(sc.sha) || 0) + 1);
+      searchRows += [key, sc.sha ?? '', sc.disc ?? '', lattice ? 'true' : 'false'].join('\t') + '\n';
     }
-    if (sc.sha === null) counts.sha_open++; else sha.set(sc.sha, (sha.get(sc.sha) || 0) + 1);
-    tsv.write([key, sc.sha ?? '', sc.disc ?? '', lattice ? 'true' : 'false'].join('\t') + '\n');
+    fs.appendFileSync(tsv, searchRows);
+    const body = '{' + Object.entries(out).map(([k, v]) => `"${k}":${v}`).join(',') + '}';
+    const packed = zlib.gzipSync(body, { level: 9 });
+    bytes += packed.length;
+    fs.writeFileSync(path.join(outDir, name + '.json.gz'), packed);
   }
-  const body = '{' + Object.entries(out).map(([k, v]) => `"${k}":${v}`).join(',') + '}';
-  const packed = zlib.gzipSync(body, { level: 9 });
-  bytes += packed.length;
-  fs.writeFileSync(path.join(outDir, name + '.json.gz'), packed);
+  if (seen !== scalars.size) fail('-', `${seen} surfaces on the site against ${scalars.size} scalar rows`);
+  for (const [name, n] of [['exact', collection.counts.exact], ['open_basis', collection.counts['reason:open_basis']],
+                           ['component_not_identified', collection.counts['reason:component_not_identified']], ['sha_open', collection.counts.sha_open_candidates]]) {
+    if (counts[name] !== n) fail('-', `${counts[name]} rows of kind ${name}, where collection.json has ${n}`);
+  }
+  console.log('surfaces:', seen, counts, ' problems:', problems);
+  if (problems) throw new Error('stopping: fix the problems above before publishing');
+
+  // ---------------------------------------------------------------------------------------
+  // The search table, statistics and manifest
+  // ---------------------------------------------------------------------------------------
+
+  const db = await DuckDBInstance.create(':memory:');
+  const con = await db.connect();
+  const slash = (f) => f.replace(/\\/g, '/');
+  const surfaces = slash(path.join(dataDir, 'surfaces.parquet')), next = slash(path.join(tmpDir, 'surfaces.parquet'));
+  const added = ['sha_order', 'ns_disc', 'ns_known'];
+  const have = (await (await con.runAndReadAll(`DESCRIBE SELECT * FROM '${surfaces}'`)).getRowObjects()).map(r => r.column_name);
+  const old = added.filter(c => have.includes(c));
+  await con.run(`COPY (SELECT s.* ${old.length ? `EXCLUDE (${old.join(', ')})` : ''}, n.sha_order, n.ns_disc, n.ns_known
+    FROM '${surfaces}' s JOIN read_csv('${slash(tsv)}', delim='\t', header=false, quote='', auto_detect=false, columns={
+      'key':'UINTEGER','sha_order':'USMALLINT','ns_disc':'UINTEGER','ns_known':'BOOLEAN'}) n USING (key)
+    ORDER BY key) TO '${next}' (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 50000)`);
+  const written = Number((await (await con.runAndReadAll(`SELECT COUNT(*) AS n FROM '${next}'`)).getRowObjects())[0].n);
+  if (written !== seen) throw new Error(`the new search table has ${written} rows, not ${seen}`);
+
+  const stats = JSON.parse(fs.readFileSync(path.join(dataDir, 'stats.json'), 'utf8'));
+  stats.sha = [...sha].sort((x, y) => x[0] - y[0]);
+  fs.writeFileSync(path.join(tmpDir, 'stats.json'), JSON.stringify(stats));
+
+  const manifest = JSON.parse(fs.readFileSync(path.join(dataDir, 'manifest.json'), 'utf8'));
+  const mb = (n) => Math.round(n / 1e5) / 10;
+  manifest.sizesMB.surfaces = mb(fs.statSync(next).size);
+  manifest.ns = { release: collection.release.release_commit, engines, ...counts,
+    certified: Object.fromEntries([...certified].sort()), sizeMB: mb(bytes), built: new Date().toISOString().slice(0, 10) };
+  fs.writeFileSync(path.join(tmpDir, 'manifest.json'), JSON.stringify(manifest, null, 1));
+  return { files: firstKeys.length, size: mb(bytes), surfaces: manifest.sizesMB.surfaces };
 }
-await new Promise(res => tsv.end(res));
-if (seen !== scalars.size) fail('-', `${seen} surfaces on the site against ${scalars.size} scalar rows`);
-for (const [name, n] of [['exact', collection.counts.exact], ['open_basis', collection.counts['reason:open_basis']],
-                         ['component_not_identified', collection.counts['reason:component_not_identified']], ['sha_open', collection.counts.sha_open_candidates]]) {
-  if (counts[name] !== n) fail('-', `${counts[name]} rows of kind ${name}, where collection.json has ${n}`);
+
+// Keep the old outputs until all four replacements are in place. Reverse the moves
+// on failure, retaining the backups for manual recovery if a restore itself fails.
+const buildDir = path.join(site, '.build');
+fs.mkdirSync(buildDir, { recursive: true });
+const tmpDir = fs.mkdtempSync(path.join(buildDir, 'ns-'));
+const moves = [];
+function move(from, to) {
+  fs.renameSync(from, to);
+  moves.push([from, to]);
 }
-console.log('surfaces:', seen, counts, ' problems:', problems);
-if (problems) throw new Error('stopping: fix the problems above before publishing');
 
-// ---------------------------------------------------------------------------------------
-// The search table, statistics and manifest
-// ---------------------------------------------------------------------------------------
-
-const db = await DuckDBInstance.create(':memory:');
-const con = await db.connect();
-const slash = (f) => f.replace(/\\/g, '/');
-const surfaces = slash(path.join(dataDir, 'surfaces.parquet')), next = slash(path.join(tmpDir, 'surfaces.parquet'));
-const added = ['sha_order', 'ns_disc', 'ns_known'];
-const have = (await (await con.runAndReadAll(`DESCRIBE SELECT * FROM '${surfaces}'`)).getRowObjects()).map(r => r.column_name);
-const old = added.filter(c => have.includes(c));
-await con.run(`COPY (SELECT s.* ${old.length ? `EXCLUDE (${old.join(', ')})` : ''}, n.sha_order, n.ns_disc, n.ns_known
-  FROM '${surfaces}' s JOIN read_csv('${slash(path.join(tmpDir, 'ns.tsv'))}', delim='\t', header=false, quote='', auto_detect=false, columns={
-    'key':'UINTEGER','sha_order':'USMALLINT','ns_disc':'UINTEGER','ns_known':'BOOLEAN'}) n USING (key)
-  ORDER BY key) TO '${next}' (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 50000)`);
-const written = Number((await (await con.runAndReadAll(`SELECT COUNT(*) AS n FROM '${next}'`)).getRowObjects())[0].n);
-if (written !== seen) throw new Error(`the new search table has ${written} rows, not ${seen}`);
-fs.copyFileSync(next, path.join(dataDir, 'surfaces.parquet'));
-
-const stats = JSON.parse(fs.readFileSync(path.join(dataDir, 'stats.json'), 'utf8'));
-stats.sha = [...sha].sort((x, y) => x[0] - y[0]);
-fs.writeFileSync(path.join(dataDir, 'stats.json'), JSON.stringify(stats));
-
-const manifest = JSON.parse(fs.readFileSync(path.join(dataDir, 'manifest.json'), 'utf8'));
-const mb = (n) => Math.round(n / 1e5) / 10;
-manifest.sizesMB.surfaces = mb(fs.statSync(path.join(dataDir, 'surfaces.parquet')).size);
-manifest.ns = { release: collection.release.release_commit, engines, ...counts,
-  certified: Object.fromEntries([...certified].sort()), sizeMB: mb(bytes), built: new Date().toISOString().slice(0, 10) };
-fs.writeFileSync(path.join(dataDir, 'manifest.json'), JSON.stringify(manifest, null, 1));
-fs.rmSync(tmpDir, { recursive: true });
-console.log('lattice files:', firstKeys.length, `(${mb(bytes)} MB)`, ' surfaces.parquet:', manifest.sizesMB.surfaces, 'MB');
+let keepBackups = false;
+try {
+  const result = await stage(tmpDir);
+  const previous = path.join(tmpDir, 'previous');
+  fs.mkdirSync(previous);
+  const ns = path.join(dataDir, 'ns');
+  if (fs.existsSync(ns) && fs.readdirSync(ns, { withFileTypes: true }).some(f => !f.isFile() || !/^\d{5}\.json\.gz$/.test(f.name))) {
+    throw new Error('refusing to replace data/ns because it contains files other than lattice shards');
+  }
+  for (const name of ['ns', 'surfaces.parquet', 'stats.json', 'manifest.json']) {
+    const dest = path.join(dataDir, name);
+    if (fs.existsSync(dest)) move(dest, path.join(previous, name));
+    move(path.join(tmpDir, name), dest);
+  }
+  console.log('lattice files:', result.files, `(${result.size} MB)`, ' surfaces.parquet:', result.surfaces, 'MB');
+} catch (error) {
+  for (const [from, to] of moves.reverse()) {
+    try {
+      fs.renameSync(to, from);
+    } catch (restoreError) {
+      keepBackups = true;
+      console.error('Could not restore', from, 'from', to, restoreError);
+    }
+  }
+  throw error;
+} finally {
+  if (!keepBackups) fs.rmSync(tmpDir, { recursive: true });
+}

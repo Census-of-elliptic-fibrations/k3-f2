@@ -67,6 +67,16 @@ test('surface pages with delayed and failed lattice requests', { timeout: 15000 
     assert.doesNotMatch(find('#ns-magma').textContent, /^P2 := /m);
   });
 
+  await t.test('the degree-two place distinguishes local and global Frobenius orbits', async () => {
+    await visit(29368450);
+    const fibres = find('#fibre-table');
+    const row = [...fibres.tBodies[0].rows].find(r => r.cells[1].textContent === '2');
+    assert.equal(row.cells[5].textContent, '1');
+    assert.match(fibres.parentElement.nextElementSibling.textContent, /residue field/);
+    assert.match(find('#ns-basis').textContent, /one Frobenius orbit of size 2/);
+    assert.equal(find('.katex-error'), null);
+  });
+
   await t.test('a transient error is visible and a second visit retries the shard', async () => {
     await visit(4548608);
     assert.ok(find('[role=alert]'));

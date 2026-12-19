@@ -727,7 +727,7 @@ function latticeSection(r, ns, m) {
   out.push(h('div', { class: 'table-wrap' }, h('table', { class: 'data', id: 'ns-basis' },
     h('thead', {}, h('tr', {}, h('th', { class: 'left' }, 'Divisor'), h('th', { class: 'left' }, 'What it is'))),
     h('tbody', {}, rows.map(([a, b]) => h('tr', {}, h('td', { class: 'left' }, a), h('td', { class: 'left' }, b)))))),
-    h('p', { class: 'hint' }, labelNode('Each \\(\\Theta_{i,j}\\) is the sum of the components in one Frobenius orbit, among the components that do not meet \\(O\\). The sections \\(P_k\\) are points \\((x, y)\\) of \\(E\\) over \\(\\mathbf F_2(T)\\), and they form a basis of \\(E(\\mathbf F_2(T))\\) modulo torsion.')));
+    h('p', { class: 'hint' }, labelNode('Each \\(\\Theta_{i,j}\\) is the sum of the components in one orbit under Frobenius over \\(\\mathbf F_2\\). Only components disjoint from \\(O\\) occur in these sums. The sections \\(P_k\\) are points \\((x, y)\\) of \\(E\\) over \\(\\mathbf F_2(T)\\), and they form a basis of \\(E(\\mathbf F_2(T))\\) modulo torsion.')));
   if (ns.t) {
     out.push(h('p', {}, `The non-zero torsion section${ns.t.length === 1 ? ' is' : 's are'}:`),
       ...ns.t.map(pt => h('div', { class: 'formula' }, T(pointTex(pt)))),
@@ -815,13 +815,13 @@ async function renderSurface(keyText, token) {
     h('h2', {}, 'Singular fibres'),
     h('p', {}, T(configTex(r.config)), ` — ${r.n_singular} over the closure, at ${r.n_places} place${r.n_places === 1 ? '' : 's'} of `, T('\\mathbf F_2(T)'), '.'),
     h('div', { class: 'table-wrap' }, h('table', { class: 'data', id: 'fibre-table' },
-      h('thead', {}, h('tr', {}, ['Type', '\\(\\deg P\\)', '\\(f_P\\)', '\\(c_P\\)', 'Components', 'Frobenius orbits'].map((t, i) => h('th', { class: i === 0 ? 'left' : null }, labelNode(t))))),
+      h('thead', {}, h('tr', {}, ['Type', '\\(\\deg P\\)', '\\(f_P\\)', '\\(c_P\\)', 'Components', 'Orbits of \\(\\mathrm{Frob}_P\\)'].map((t, i) => h('th', { class: i === 0 ? 'left' : null }, labelNode(t))))),
       h('tbody', {}, r.records.map(f => {
         const cyc = componentCycles(f.type, f.c);
         return h('tr', {}, h('td', { class: 'left' }, T(typeTex(f.type))), h('td', {}, String(f.deg)), h('td', {}, String(f.f)), h('td', {}, String(f.c)),
           h('td', {}, String(1 + cyc.reduce((a, b) => a + b, 0))), h('td', {}, cyc.length ? cyc.join(', ') : '–'));
       })))),
-    h('p', { class: 'hint' }, labelNode('\\(f_P\\) is the conductor exponent and \\(c_P\\) the Tamagawa number. The last column lists the sizes of the Frobenius orbits on the components that do not meet the zero section, as computed by ComponentCycles.')),
+    h('p', { class: 'hint' }, labelNode('\\(f_P\\) is the conductor exponent and \\(c_P\\) the Tamagawa number. The last column gives orbit sizes on one geometric fibre, excluding the component that meets the zero section. Here \\(\\mathrm{Frob}_P\\) is Frobenius over the residue field of \\(P\\). For Frobenius over \\(\\mathbf F_2\\), multiply each size by \\(\\deg P\\) to account for all conjugate fibres.')),
 
     m.ns && !ns ? h('p', { class: 'error', role: 'alert' }, 'The Néron–Severi data could not load. Revisit this surface to try again.') : null,
     ...latticeSection(r, ns, m),

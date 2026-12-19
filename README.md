@@ -30,7 +30,13 @@ cd tools && npm install && cd ..
 node --max-old-space-size=8192 tools/build_ns_data.mjs <folder of the NS tables>
 ```
 
-It takes about two minutes. It writes `data/ns/`, adds three columns to `data/surfaces.parquet`, and adds the Sha orders to `data/stats.json` and an `ns` entry to `data/manifest.json`. Run it again whenever the first build has been run, because that build rewrites those files without the lattice data. It stops if a row fails its checks, which are listed at the top of the script.
+It takes about two minutes. It writes `data/ns/`, adds three columns to `data/surfaces.parquet`, and adds the Sha orders to `data/stats.json` and an `ns` entry to `data/manifest.json`. Run it again whenever the first build has been run, because that build rewrites those files without the lattice data.
+
+The script prepares all four outputs in a fresh directory under `.build/`. If a row fails the checks listed at the top of the script, the previous outputs stay in place. Keep only generated lattice shards in `data/ns/`. The script replaces that directory as a whole.
+
+## Tests
+
+With Node.js 22.15 or later and the dependencies installed in `tools/`, run `npm test --prefix tools`. The build tests use a temporary one-row site. The surface tests use the checked-in census data.
 
 ## Layout
 

@@ -179,7 +179,10 @@ function loadLattices(i) {
       // Some servers unpack .gz files themselves, so look at the first two bytes.
       if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return JSON.parse(new TextDecoder().decode(bytes));
       return JSON.parse(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
-    })());
+    })().catch(err => {
+      latticeCache.delete(i);
+      throw err;
+    }));
   }
   return latticeCache.get(i);
 }
@@ -724,7 +727,7 @@ function latticeSection(r, ns, m) {
   out.push(h('div', { class: 'table-wrap' }, h('table', { class: 'data', id: 'ns-basis' },
     h('thead', {}, h('tr', {}, h('th', { class: 'left' }, 'Divisor'), h('th', { class: 'left' }, 'What it is'))),
     h('tbody', {}, rows.map(([a, b]) => h('tr', {}, h('td', { class: 'left' }, a), h('td', { class: 'left' }, b)))))),
-    h('p', { class: 'hint' }, labelNode('Each \\(\\Theta_{i,j}\\) is the sum of the components in one Frobenius orbit, among the components that do not meet \\(O\\). The sections \\(P_k\\) are points \\((x, y)\\) of \\(E\\) over \\(\\mathbf F_2(T)\\), and they form a basis of \\(E(\\mathbf F_2(T))\\) modulo torsion.')));
+    h('p', { class: 'hint' }, labelNode('Each \\(\\Theta_{i,j}\\) is the sum of the components in one orbit under Frobenius over \\(\\mathbf F_2\\). Only components disjoint from \\(O\\) occur in these sums. The sections \\(P_k\\) are points \\((x, y)\\) of \\(E\\) over \\(\\mathbf F_2(T)\\), and they form a basis of \\(E(\\mathbf F_2(T))\\) modulo torsion.')));
   if (ns.t) {
     out.push(h('p', {}, `The non-zero torsion section${ns.t.length === 1 ? ' is' : 's are'}:`),
       ...ns.t.map(pt => h('div', { class: 'formula' }, T(pointTex(pt)))),
@@ -735,7 +738,8 @@ function latticeSection(r, ns, m) {
   }
   out.push(h('p', { class: 'hint', id: 'ns-certified' }, `That the sections generate the Mordell–Weil group was certified by: ${CERTIFIED[ns.c] || ns.c}.`,
     m.ns ? ` Lattice computed by engine ${m.ns.engines[ns.e].slice(0, 7)} from release ${m.ns.release.slice(0, 7)}.` : ''));
-  const points = [...ns.P.map((pt, i) => [`P${i + 1}`, pt]), ...(ns.t || []).map((pt, i) => [`Q${i + 1}`, pt])];
+  // The main snippet already uses P2 for the characteristic polynomial.
+  const points = [...ns.P.map((pt, i) => [`MW${i + 1}`, pt]), ...(ns.t || []).map((pt, i) => [`Q${i + 1}`, pt])];
   if (points.length) {
     out.push(h('details', {}, h('summary', {}, 'These sections in Magma'),
       h('pre', { id: 'ns-magma' }, points.map(([name, pt]) => `${name} := E ! [ ${quotientMagma(pt[0], pt[1])}, ${quotientMagma(pt[2], pt[3])} ];`).join('\n')),
@@ -744,7 +748,7 @@ function latticeSection(r, ns, m) {
   return out;
 }
 
-async function renderSurface(keyText) {
+async function renderSurface(keyText, token) {
   const key = Number(keyText);
   if (!/^\d+$/.test(keyText) || key >= 2 ** 32) {
     view.replaceChildren(h('h1', {}, 'Not a census key'), h('p', {}, `“${keyText}” is not a census key. Keys are whole numbers below 2^32.`));
@@ -753,9 +757,11 @@ async function renderSurface(keyText) {
   view.replaceChildren(h('p', { class: 'muted' }, 'Loading…'));
   const m = await getManifest();
   const r = await findSurface(key);
+  if (token !== routeToken) return;
   const back = h('p', {}, h('a', { href: '#/search' }, 'Back to search'));
   if (!r) {
     const missing = (await fetchText('data/missing_keys.txt')).split('\n').includes(String(key));
+    if (token !== routeToken) return;
     view.replaceChildren(back, h('h1', {}, `Surface ${key}`),
       missing
         ? h('div', {}, h('p', { id: 'not-computed' }, 'This surface is in the census, but its invariants have not been computed yet.'),
@@ -763,7 +769,8 @@ async function renderSurface(keyText) {
         : h('p', { id: 'not-in-census' }, 'This key is not in the census. A census key is the representative of an isomorphism class of elliptic K3 surfaces, so most integers are not keys.'));
     return;
   }
-  const ns = await findLattice(key).catch(() => null);      // null when the site has no Néron–Severi data
+  const ns = m.ns ? await findLattice(key).catch(() => null) : null;
+  if (token !== routeToken) return;
   const p2 = p2FromData(r.L, r.records);
   const split = splitP2(p2);
   const splitL = splitP2(r.L);
@@ -808,14 +815,15 @@ async function renderSurface(keyText) {
     h('h2', {}, 'Singular fibres'),
     h('p', {}, T(configTex(r.config)), ` — ${r.n_singular} over the closure, at ${r.n_places} place${r.n_places === 1 ? '' : 's'} of `, T('\\mathbf F_2(T)'), '.'),
     h('div', { class: 'table-wrap' }, h('table', { class: 'data', id: 'fibre-table' },
-      h('thead', {}, h('tr', {}, ['Type', '\\(\\deg P\\)', '\\(f_P\\)', '\\(c_P\\)', 'Components', 'Frobenius orbits'].map((t, i) => h('th', { class: i === 0 ? 'left' : null }, labelNode(t))))),
+      h('thead', {}, h('tr', {}, ['Type', '\\(\\deg P\\)', '\\(f_P\\)', '\\(c_P\\)', 'Components', 'Orbits of \\(\\mathrm{Frob}_P\\)'].map((t, i) => h('th', { class: i === 0 ? 'left' : null }, labelNode(t))))),
       h('tbody', {}, r.records.map(f => {
         const cyc = componentCycles(f.type, f.c);
         return h('tr', {}, h('td', { class: 'left' }, T(typeTex(f.type))), h('td', {}, String(f.deg)), h('td', {}, String(f.f)), h('td', {}, String(f.c)),
           h('td', {}, String(1 + cyc.reduce((a, b) => a + b, 0))), h('td', {}, cyc.length ? cyc.join(', ') : '–'));
       })))),
-    h('p', { class: 'hint' }, labelNode('\\(f_P\\) is the conductor exponent and \\(c_P\\) the Tamagawa number. The last column lists the sizes of the Frobenius orbits on the components that do not meet the zero section, as computed by ComponentCycles.')),
+    h('p', { class: 'hint' }, labelNode('\\(f_P\\) is the conductor exponent and \\(c_P\\) the Tamagawa number. The last column gives orbit sizes on one geometric fibre, excluding the component that meets the zero section. Here \\(\\mathrm{Frob}_P\\) is Frobenius over the residue field of \\(P\\). For Frobenius over \\(\\mathbf F_2\\), multiply each size by \\(\\deg P\\) to account for all conjugate fibres.')),
 
+    m.ns && !ns ? h('p', { class: 'error', role: 'alert' }, 'The Néron–Severi data could not load. Revisit this surface to try again.') : null,
     ...latticeSection(r, ns, m),
 
     h('h2', {}, 'Zeta function'),
@@ -1280,7 +1288,9 @@ async function renderCite() {
 // Routing
 // ---------------------------------------------------------------------------------------
 
+let routeToken = 0;
 async function route() {
+  const token = ++routeToken;
   const hash = location.hash.replace(/^#\/?/, '');
   const [path, qs] = hash.split('?');
   const parts = path.split('/').filter(Boolean);
@@ -1291,17 +1301,18 @@ async function route() {
   });
   try {
     if (section === 'search') await renderSearch(parseHashParams(qs));
-    else if (section === 'surface') await renderSurface(parts[1] || '');
+    else if (section === 'surface') await renderSurface(parts[1] || '', token);
     else if (section === 'zeta') await (parts[1] ? renderZeta(decodeURIComponent(parts[1])) : renderZetaList(parseHashParams(qs)));
     else if (section === 'stats') await renderStats();
     else if (section === 'method') await renderMethod();
     else if (section === 'cite') await renderCite();
     else view.replaceChildren(h('h1', {}, 'Page not found'), h('p', {}, h('a', { href: '#/search' }, 'Go to search')));
   } catch (err) {
+    if (token !== routeToken) return;
     window.__censusLastError = String(err);
     view.replaceChildren(h('p', { class: 'error', role: 'alert' }, 'This page could not load: ' + (err.message || err)));
   }
-  window.scrollTo(0, 0);
+  if (token === routeToken) window.scrollTo(0, 0);
 }
 
 async function start() {
